@@ -1,0 +1,70 @@
+name: Tabata V3.6.5 Incremental TEST
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+  pages: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install edge-tts
+      - name: Patch and validate
+        run: |
+          python - <<'PY'
+          import pathlib,json,re,asyncio,base64,subprocess,tempfile
+          import edge_tts
+          h=pathlib.Path('tabata364.html').read_text()
+          assert 'V3.6.4' in h
+          marker='const voiceClips='
+          start=h.index(marker)+len(marker)
+          clips,n=json.JSONDecoder().raw_decode(h[start:])
+          original=dict(clips)
+          assert len(clips)>=238
+          def replace(old,new):
+              global h
+              assert h.count(old)==1,old
+              h=h.replace(old,new)
+          # Extract the actual built-in catalog using JavaScript, not a duplicate list.
+          js=h[h.index('const initial='):h.index('const defaults=')]
+          moves=json.loads(subprocess.check_output(['node','-e',js+';console.log(JSON.stringify(initial.concat(extra)))']))
+          required={'開始暖身','開始！','訓練完成','語音測試。'}
+          for x in moves:
+              required.update(['開始！'+x['name'],'休息。下一個動作，'+x['name'],'休息。下一個動作，'+x['name']+'。'+x['guide']])
+          async def build():
+              for text in sorted(required-clips.keys()):
+                  with tempfile.TemporaryDirectory() as d:
+                      p=pathlib.Path(d)/'clip.mp3'
+                      await edge_tts.Communicate(text,'zh-TW-HsiaoChenNeural',rate='+10%').save(str(p))
+                      subprocess.run(['ffmpeg','-v','error','-i',str(p),'-f','null','-'],check=True)
+                      clips[text]=base64.b64encode(p.read_bytes()).decode()
+          asyncio.run(build())
+          assert required<=clips.keys()
+          assert all(clips[k]==v for k,v in original.items())
+          for k in required: assert len(base64.b64decode(clips[k],validate=True))>1000
+          h=h[:start]+json.dumps(clips,ensure_ascii=False,separators=(',',':'))+h[start+n:]
+          # Explicit pre-training guide preview, independent of rest duration.
+          replace('<button id="test">','<button id="guidePreview">🔊 播放動作解說</button><button id="test">')
+          replace("$('test').onclick=", "let previewToken=0;\n$('guidePreview').onclick=()=>{if(running){$('status').textContent='請先暫停訓練再播放解說';return}const x=phase().exercise||find(db.selected[0])||initial[0];speak('休息。下一個動作，'+x.name+'。'+x.guide,true)};\n$('test').onclick=")
+          # Allow first-time guides in short rests; phase transitions retain priority.
+          replace("&&(session||db.settings).rest>=20", "")
+          h=h.replace('V3.6.4','V3.6.5')
+          for i,s in enumerate(re.findall(r'<script(?:\s[^>]*)?>(.*?)</script>',h,re.S)):
+              p=pathlib.Path('/tmp')/f'tabata365-{i}.js';p.write_text(s);subprocess.run(['node','--check',str(p)],check=True)
+          pathlib.Path('tabata365.html').write_text(h)
+          print(f'Preserved {len(original)} clips; generated {len(clips)-len(original)}; required {len(required)}')
+          PY
+      - name: Publish isolated test
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- tabata365.html
+          if ! git diff --cached --quiet; then git commit -m 'Tabata V3.6.5 guide TEST'; git push origin HEAD:main; fi
+      - name: Request Pages build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api --method POST "repos/${{ github.repository }}/pages/builds"
