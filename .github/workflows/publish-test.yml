@@ -1,0 +1,48 @@
+name: Tabata V3.6.4 Publish TEST
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+  pages: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: tabata-neural-test
+          run-id: '49051685569'
+          github-token: ${{ github.token }}
+          path: recovered
+      - name: Validate and prepare test page
+        run: |
+          python - <<'PY'
+          import pathlib,json,base64,re,subprocess
+          h=pathlib.Path('recovered/index.html').read_text()
+          assert 'V3.6.4' in h
+          clips,_=json.JSONDecoder().raw_decode(h.split('const voiceClips=',1)[1])
+          assert len(clips)==238
+          for v in clips.values(): assert len(base64.b64decode(v,validate=True))>1000
+          scripts=re.findall(r'<script(?:\s[^>]*)?>(.*?)</script>',h,re.S)
+          assert scripts
+          for i,s in enumerate(scripts):
+              p=pathlib.Path('/tmp')/f'check-{i}.js'
+              p.write_text(s)
+              subprocess.run(['node','--check',str(p)],check=True)
+          pathlib.Path('tabata364.html').write_text(h)
+          PY
+      - name: Commit test page only
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- tabata364.html
+          if ! git diff --cached --quiet; then
+            git commit -m 'Publish validated Tabata V3.6.4 test page'
+            git push origin HEAD:main
+          fi
+      - name: Request Pages rebuild
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api --method POST "repos/${{ github.repository }}/pages/builds"
