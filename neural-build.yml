@@ -1,0 +1,71 @@
+name: Tabata V3.6.4 Neural Voice TEST
+on:
+  workflow_dispatch:
+    inputs:
+      sample_only:
+        description: 'Only generate a sample first'
+        type: boolean
+        default: true
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install edge-tts
+      - name: Generate and validate
+        env:
+          SAMPLE_ONLY: ${{ inputs.sample_only }}
+        run: |
+          python - <<'PY'
+          import asyncio, base64, json, os, pathlib, subprocess, tempfile
+          import edge_tts
+          source = pathlib.Path('index (1).html')
+          if not source.exists(): source = pathlib.Path('index.html')
+          html = source.read_text(encoding='utf-8')
+          assert 'V3.6.3' in html, 'Expected V3.6.3 source'
+          marker = 'const voiceClips='
+          start = html.index(marker)+len(marker)
+          clips, length = json.JSONDecoder().raw_decode(html[start:])
+          assert len(clips)==238
+          out = pathlib.Path('output'); out.mkdir()
+          async def generate(text, path):
+              for attempt in range(3):
+                  try:
+                      await edge_tts.Communicate(text, 'zh-TW-HsiaoChenNeural', rate='+10%').save(str(path))
+                      subprocess.run(['ffmpeg','-v','error','-i',str(path),'-f','null','-'],check=True)
+                      assert path.stat().st_size>1000
+                      return
+                  except Exception:
+                      if attempt==2: raise
+                      await asyncio.sleep(3*(attempt+1))
+          async def main():
+              await generate('訓練即將開始。下一個動作，鑽石伏地挺身。三、二、一，開始！',out/'sample.mp3')
+              if os.environ['SAMPLE_ONLY'].lower()=='true': return
+              new={}
+              with tempfile.TemporaryDirectory() as tmp:
+                  path=pathlib.Path(tmp)/'clip.mp3'
+                  for i,text in enumerate(clips,1):
+                      await generate(text,path)
+                      new[text]=base64.b64encode(path.read_bytes()).decode('ascii')
+                      print(f'{i}/{len(clips)}',flush=True)
+                      await asyncio.sleep(0.3)
+              assert new.keys()==clips.keys()
+              result=(html[:start]+json.dumps(new,ensure_ascii=False,separators=(',',':'))+html[start+length:]).replace('V3.6.3','V3.6.4')
+              (out/'index.html').write_text(result,encoding='utf-8')
+              import re
+              scripts=re.findall(r'<script(?:\s[^>]*)?>(.*?)</script>',result,re.S)
+              assert scripts
+              for i,script in enumerate(scripts):
+                  p=pathlib.Path(tmp if False else '/tmp')/f'tabata-check-{i}.js';p.write_text(script);subprocess.run(['node','--check',str(p)],check=True)
+          asyncio.run(main())
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tabata-neural-test
+          path: output/
